@@ -68,6 +68,34 @@ impl KeyArgs {
     }
 }
 
+fn print_event(event: client::Event) {
+    use client::{Event, LinkState};
+    match event {
+        Event::Log(text) => println!("{text}"),
+        Event::Connected | Event::Waiting => {}
+        Event::Stats { links, down, up } => {
+            let parts: Vec<String> = links
+                .iter()
+                .map(|l| match l.state {
+                    LinkState::Active => format!(
+                        "{}: {} ms, down {:.1}, up {:.1}",
+                        l.name,
+                        l.ping_ms.unwrap_or(0),
+                        l.down,
+                        l.up
+                    ),
+                    LinkState::Silent => format!("{}: no connection", l.name),
+                    LinkState::Missing => format!("{}: not connected", l.name),
+                })
+                .collect();
+            println!(
+                "{} | total down {down:.1}, up {up:.1} Mbps",
+                parts.join(" | ")
+            );
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
@@ -94,14 +122,17 @@ async fn main() -> Result<()> {
             key,
         } => {
             let key = key.load()?;
-            client::run(client::Options {
+            let options = client::Options {
                 server,
                 key,
                 links,
                 route_all,
                 dns,
-            })
-            .await?
+            };
+            let stop = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            client::run(options, print_event, stop).await?
         }
     }
     Ok(())

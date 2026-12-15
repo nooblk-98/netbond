@@ -1,7 +1,7 @@
 //! The virtual network adapter (Wintun on Windows, TUN elsewhere) and its routes.
 
 use std::net::Ipv4Addr;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use anyhow::{ensure, Context, Result};
@@ -24,7 +24,7 @@ pub fn create(address: Ipv4Addr) -> Result<Arc<AsyncDevice>> {
         let dll = std::env::current_exe()?.with_file_name("wintun.dll");
         ensure!(
             dll.is_file(),
-            "wintun.dll is missing. Put the amd64 one from https://www.wintun.net next to netbond.exe"
+            "wintun.dll is missing from the netbond folder. Reinstall netbond, or put the 64-bit wintun.dll from https://www.wintun.net next to the program"
         );
         builder = builder.wintun_file(dll.to_string_lossy().into_owned());
     }
@@ -60,11 +60,26 @@ pub fn packets(device: Arc<AsyncDevice>) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
+const HALVES: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
+
+/// Removes the routes again when dropped, so closing the app or pressing
+/// Disconnect gives you your normal internet back.
+pub struct RouteGuard;
+
+impl Drop for RouteGuard {
+    fn drop(&mut self) {
+        delete_routes();
+    }
+}
+
 /// Sends all IPv4 traffic into the tunnel. Two half-size routes beat the normal
-/// default route without replacing it, and they disappear with the adapter.
-pub fn route_all(dns: Ipv4Addr) -> Result<()> {
+/// default route without replacing it.
+pub fn route_all(dns: Ipv4Addr) -> Result<RouteGuard> {
+    // A crash can leave routes behind; start clean.
+    delete_routes();
+    let guard = RouteGuard;
     let gateway = crate::SERVER_IP.to_string();
-    for half in ["0.0.0.0/1", "128.0.0.0/1"] {
+    for half in HALVES {
         if cfg!(windows) {
             run(
                 "netsh",
@@ -113,12 +128,45 @@ pub fn route_all(dns: Ipv4Addr) -> Result<()> {
             ],
         )?;
     }
-    Ok(())
+    Ok(guard)
+}
+
+fn delete_routes() {
+    for half in HALVES {
+        let _ = if cfg!(windows) {
+            run(
+                "netsh",
+                &[
+                    "interface",
+                    "ipv4",
+                    "delete",
+                    "route",
+                    &format!("prefix={half}"),
+                    &format!("interface={NAME}"),
+                ],
+            )
+        } else if cfg!(target_os = "linux") {
+            run("ip", &["route", "del", half, "dev", NAME])
+        } else {
+            run("route", &["-n", "delete", "-net", half])
+        };
+    }
 }
 
 fn run(program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        // No console window flashing up when started from the app.
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let status = command
         .status()
         .with_context(|| format!("could not start {program}"))?;
     ensure!(status.success(), "{program} {} failed", args.join(" "));

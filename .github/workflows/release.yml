@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to publish a release. Running it by hand (Actions tab ->
+# Push a tag like v0.2.0 to publish a release. Running it by hand (Actions tab ->
 # Run workflow) only builds and keeps the files as artifacts; nothing is published.
 on:
   push:
@@ -10,19 +10,51 @@ on:
 permissions:
   contents: read
 
+env:
+  # The tunnel driver that gets bundled. The download must match this checksum
+  # and carry a valid WireGuard signature, or the build stops.
+  WINTUN_VERSION: "0.14.1"
+  WINTUN_SHA256: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - name: linux-x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo test --locked --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Package
+        run: |
+          # Fixed names, so that .../releases/latest/download/<name> always works.
+          name=netbond-linux-x86_64
+          mkdir -p "pkg/$name" out
+          cp README.md "pkg/$name/"
+          cp target/x86_64-unknown-linux-musl/release/netbond "pkg/$name/"
+          cp server/setup.sh server/netbond.nft "pkg/$name/"
+          chmod +x "pkg/$name/netbond" "pkg/$name/setup.sh"
+          tar -C pkg -czf "out/$name.tar.gz" "$name"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -36,37 +68,88 @@ jobs:
             exit 1
           fi
 
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo test --locked --target ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo test --locked --features gui
+      - run: cargo build --release --locked --features gui
 
-      - name: Package
+      - name: Get the tunnel driver (wintun)
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-$env:WINTUN_VERSION.zip"
+          Invoke-WebRequest $url -OutFile wintun.zip
+          $hash = (Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLower()
+          Expand-Archive wintun.zip -DestinationPath wintun-files
+          $dll = "wintun-files\wintun\bin\amd64\wintun.dll"
+          $sig = Get-AuthenticodeSignature $dll
+          Write-Host "downloaded $url"
+          Write-Host "sha256    $hash"
+          Write-Host "expected  $env:WINTUN_SHA256"
+          Write-Host "signature $($sig.Status), signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'WireGuard') {
+            throw "wintun.dll is not validly signed by WireGuard"
+          }
+          if ($hash -ne $env:WINTUN_SHA256) {
+            throw "wintun.zip does not match the pinned checksum"
+          }
+
+      - name: Collect the files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory stage | Out-Null
+          $release = "target\release"
+          Copy-Item "$release\netbond.exe", "$release\netbond-gui.exe" stage\
+          Copy-Item wintun-files\wintun\bin\amd64\wintun.dll stage\
+          Copy-Item wintun-files\wintun\LICENSE.txt stage\wintun-LICENSE.txt
+          Copy-Item README.md stage\
+          Get-ChildItem stage | Format-Table Name, Length
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          & $iscc "/DAppVersion=$version" installer\netbond.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: Try the installer (install, check, uninstall)
+        shell: pwsh
+        run: |
+          $dir = "C:\netbond-test"
+          Start-Process out\netbond-setup.exe -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$dir","/LOG=$PWD\install.log"
+          foreach ($f in 'netbond-gui.exe','netbond.exe','wintun.dll','wintun-LICENSE.txt','netbond.ico','unins000.exe') {
+            if (-not (Test-Path "$dir\$f")) { Get-Content install.log; throw "missing after install: $f" }
+          }
+          & "$dir\netbond.exe" --version
+          $sig = Get-AuthenticodeSignature "$dir\wintun.dll"
+          if ($sig.Status -ne 'Valid') { throw "installed wintun.dll signature: $($sig.Status)" }
+          $link = Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Filter netbond.lnk -ErrorAction SilentlyContinue
+          if (-not $link) { throw "no Start menu shortcut" }
+          Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          Start-Sleep -Seconds 2
+          if (Test-Path "$dir\netbond.exe") { throw "uninstall left files behind" }
+          Write-Host "install and uninstall work"
+
+      - name: Package the portable zip
         shell: bash
         run: |
-          # Fixed names, so that .../releases/latest/download/<name> always works.
-          name=netbond-${{ matrix.name }}
-          mkdir -p "pkg/$name" out
-          cp README.md "pkg/$name/"
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            cp target/${{ matrix.target }}/release/netbond.exe "pkg/$name/"
-            (cd pkg && 7z a -tzip "../out/$name.zip" "$name")
-          else
-            cp target/${{ matrix.target }}/release/netbond "pkg/$name/"
-            cp server/setup.sh server/netbond.nft "pkg/$name/"
-            chmod +x "pkg/$name/netbond" "pkg/$name/setup.sh"
-            tar -C pkg -czf "out/$name.tar.gz" "$name"
-          fi
+          name=netbond-windows-x86_64
+          mkdir -p "pkg/$name"
+          cp stage/* "pkg/$name/"
+          (cd pkg && 7z a -tzip "../out/$name.zip" "$name")
           ls -l out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: out/*
+          name: windows-x86_64
+          path: |
+            out/netbond-setup.exe
+            out/netbond-windows-x86_64.zip
           if-no-files-found: error
 
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,10 +167,10 @@ jobs:
           sha256sum * > SHA256SUMS
           cd ..
           cat > notes.md <<'NOTES'
-          **Windows:** unzip, then download `wintun.dll` (64-bit, `bin\amd64`) from https://www.wintun.net into the same folder, and run `netbond.exe` as Administrator.
+          **Windows:** download and run `netbond-setup.exe`, then open netbond from the Start menu. The tunnel driver (wintun) is included. `netbond-windows-x86_64.zip` is the same without an installer.
 
           **Server (Linux VPS):** `curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sudo bash`
 
-          Steps and limits are in the README inside each archive. Check downloads against `SHA256SUMS`.
+          Steps and limits are in the README. Check downloads against `SHA256SUMS`.
           NOTES
           gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "netbond $GITHUB_REF_NAME" --notes-file notes.md

@@ -2,3 +2,4 @@
 # Secrets and downloads that must not be committed
 *.key
 wintun.dll
+/dist

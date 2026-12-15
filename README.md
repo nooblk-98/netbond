@@ -45,31 +45,43 @@ curl and python3 installed:
 curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://raw.githubusercontent.com/nooblk-98/netbond/main/install.sh | sudo GH_TOKEN=$GH_TOKEN bash
 ```
 
-## 2. Windows client
+## 2. Windows app
 
-1. Download `netbond-windows-x86_64.zip` from the Releases page and unzip it.
-2. Download `wintun.dll` (the 64-bit one, `bin\amd64`) from <https://www.wintun.net>
-   and put it in the same folder as `netbond.exe`. It is the virtual network
-   adapter driver, made by the WireGuard authors.
-3. Connect all the connections you want to bond. For a phone, use USB tethering.
-4. Open PowerShell **as Administrator** in that folder:
+1. Download `netbond-setup.exe` from the
+   [Releases page](https://github.com/nooblk-98/netbond/releases/latest) and run it.
+   Everything is included, also the virtual network adapter driver (wintun, made by
+   the WireGuard authors).
+2. Connect all the connections you want to bond. For a phone, use USB tethering.
+3. Open **netbond** from the Start menu and choose Yes when Windows asks for
+   administrator rights (it needs them to create the tunnel adapter).
+4. Under Settings type your server address and paste the key from step 1, then
+   press **Connect**.
 
-```
-.\netbond.exe links
-.\netbond.exe client --server YOUR_VPS_IP:5151 --key-file netbond.key --route-all
-```
+The window shows the speed of every connection and the total. Disconnect, or close
+the window, and everything goes back to normal at once. Your settings are kept in
+`%APPDATA%\netbond\settings.json` (the key is stored there in plain text, so only
+use this on your own account).
 
-`links` shows your adapters. By default every adapter that has internet is used;
-pick them yourself with `--link "Wi-Fi" --link "Ethernet 2"`. Every 2 seconds you
-see each link's ping and speed. Press Ctrl+C to stop; everything goes back to
-normal at once.
-
-Without `--route-all` only the tunnel address (10.77.0.1) is reachable, which is
-useful for testing. If the server goes down while `--route-all` is on, you lose
-internet until you press Ctrl+C or it comes back (it reconnects by itself).
+By default every connection that has internet is used. Under Settings you can
+choose them yourself. WiFi and cable into the same router count as one internet
+line and add little.
 
 Turn off other VPNs (WireGuard, Tailscale, Outline ...) while testing; they fight
-over the routes.
+over the routes. If the server goes down while "Send all my internet traffic" is on,
+you have no internet until it comes back (it reconnects by itself) or you press
+Disconnect.
+
+### Command line (also in the installer folder)
+
+```
+netbond.exe links
+netbond.exe client --server YOUR_VPS_IP:5151 --key-file netbond.key --route-all
+```
+
+Run it as Administrator. `--link "Wi-Fi" --link "Ethernet 2"` picks adapters, Ctrl+C
+stops it. Without `--route-all` only the tunnel address (10.77.0.1) is reachable,
+which is useful for testing. A zip without installer (`netbond-windows-x86_64.zip`)
+is on the Releases page too.
 
 ## What it does
 
@@ -118,9 +130,10 @@ cargo test                                      # unit tests
 ## Not tested yet
 
 - A real VPS over the real internet, and real WiFi or mobile links.
-- The Windows adapter and `--route-all` (needs Administrator and `wintun.dll`).
-  Adapter detection, pinning traffic to an adapter and the handshake were
-  checked on Windows against a Linux server.
+- The Windows adapter and "send all traffic" (needs Administrator). The window,
+  adapter detection, pinning traffic to an adapter and the handshake were checked
+  on Windows against a Linux server; the installer is checked in CI on a clean
+  Windows machine.
 - macOS and mobile: the code is portable but has not been built there.
 
 ## Limits (version 0.1)
@@ -132,8 +145,9 @@ cargo test                                      # unit tests
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` builds the Windows `.zip` and the Linux server
-`.tar.gz` on GitHub and publishes them with a `SHA256SUMS` file
+Pushing a tag such as `v0.2.0` builds the Windows installer (`netbond-setup.exe`),
+the portable Windows `.zip` and the Linux server `.tar.gz` on GitHub and publishes
+them with a `SHA256SUMS` file
 (`.github/workflows/release.yml`). The tag must match the version in
 `Cargo.toml`. Running that workflow by hand only builds, it publishes nothing.
 CI (`.github/workflows/ci.yml`) checks formatting, lints, unit tests, a real
@@ -143,6 +157,8 @@ tunnel on Linux and the server installer on every push.
 
 ```
 cargo build --release                                        # your own system
+cargo build --release --features gui                         # also the Windows window
+python installer/make_icon.py                                # redraw the icon
 cargo build --release --target x86_64-pc-windows-gnu          # Windows, from Linux
 cargo build --release --target x86_64-unknown-linux-musl      # static Linux server
 ```

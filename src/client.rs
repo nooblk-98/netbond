@@ -1,5 +1,9 @@
 //! The side that runs on your PC: one UDP socket per adapter, one tunnel.
+//!
+//! `run` reports what happens through a callback, so the same engine drives the
+//! command line and the Windows window.
 
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +33,40 @@ pub struct Options {
     pub dns: Ipv4Addr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// The adapter is not connected.
+    Missing,
+    /// We can send, but the server does not answer over it.
+    Silent,
+    Active,
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkStats {
+    pub name: String,
+    pub state: LinkState,
+    pub ping_ms: Option<u32>,
+    /// Megabits per second since the last report.
+    pub down: f64,
+    pub up: f64,
+}
+
+/// What `run` tells its caller.
+#[derive(Clone, Debug)]
+pub enum Event {
+    Log(String),
+    /// A tunnel to the server is up.
+    Connected,
+    /// No tunnel yet, or the server stopped answering.
+    Waiting,
+    Stats {
+        links: Vec<LinkStats>,
+        down: f64,
+        up: f64,
+    },
+}
+
 struct Link {
     id: u8,
     name: String,
@@ -44,6 +82,7 @@ impl Link {
         adapters: &[Adapter],
         server: SocketAddr,
         incoming: &mpsc::Sender<(u8, Vec<u8>)>,
+        report: &mut impl FnMut(Event),
     ) {
         let adapter = adapters.iter().find(|a| a.up && a.matches(&self.name));
         if self.socket.as_ref().map(|s| s.0) == adapter.map(|a| a.ip) {
@@ -51,17 +90,23 @@ impl Link {
         }
         if let Some((_, _, reader)) = self.socket.take() {
             reader.abort();
-            println!("{}: disconnected", self.name);
+            report(Event::Log(format!("{}: disconnected", self.name)));
         }
         let Some(adapter) = adapter else { return };
         match net::socket_on(adapter, server) {
             Ok(socket) => {
                 let socket = Arc::new(socket);
                 let reader = tokio::spawn(read(self.id, socket.clone(), incoming.clone()));
-                println!("{}: using address {}", self.name, adapter.ip);
+                report(Event::Log(format!(
+                    "{}: using address {}",
+                    self.name, adapter.ip
+                )));
                 self.socket = Some((adapter.ip, socket, reader));
             }
-            Err(e) => eprintln!("{}: cannot open a socket: {e}", self.name),
+            Err(e) => report(Event::Log(format!(
+                "{}: cannot open a socket: {e}",
+                self.name
+            ))),
         }
     }
 
@@ -88,7 +133,11 @@ async fn read(link: u8, socket: Arc<UdpSocket>, incoming: mpsc::Sender<(u8, Vec<
     }
 }
 
-fn choose_links(wanted: &[String], adapters: &[Adapter]) -> Result<Vec<String>> {
+fn choose_links(
+    wanted: &[String],
+    adapters: &[Adapter],
+    report: &mut impl FnMut(Event),
+) -> Result<Vec<String>> {
     let names: Vec<String> = if wanted.is_empty() {
         adapters
             .iter()
@@ -98,27 +147,35 @@ fn choose_links(wanted: &[String], adapters: &[Adapter]) -> Result<Vec<String>> 
     } else {
         for name in wanted {
             if !adapters.iter().any(|a| a.matches(name)) {
-                println!("{name}: not connected yet, will use it when it appears");
+                report(Event::Log(format!(
+                    "{name}: not connected yet, will use it when it appears"
+                )));
             }
         }
         wanted.to_vec()
     };
     if names.is_empty() {
-        bail!("no connected adapter found; see `netbond links`");
+        bail!("no connected adapter with internet found");
     }
     if names.len() > MAX_LINKS {
         bail!("at most {MAX_LINKS} adapters can be bonded");
     }
     if names.len() == 1 {
-        println!(
-            "Only one adapter ({}): the tunnel works, but adds no speed.",
+        report(Event::Log(format!(
+            "Only one connection ({}): the tunnel works, but adds no speed.",
             names[0]
-        );
+        )));
     }
     Ok(names)
 }
 
-pub async fn run(options: Options) -> Result<()> {
+/// Runs the tunnel until `stop` finishes. Everything it set up (adapter, routes)
+/// is removed again when it returns.
+pub async fn run(
+    options: Options,
+    mut report: impl FnMut(Event),
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let server = tokio::net::lookup_host(&options.server)
         .await
         .with_context(|| format!("cannot find {} (use host:port)", options.server))?
@@ -126,7 +183,7 @@ pub async fn run(options: Options) -> Result<()> {
         .context("the server has no IPv4 address")?;
 
     let adapters = net::adapters();
-    let mut links: Vec<Link> = choose_links(&options.links, &adapters)?
+    let mut links: Vec<Link> = choose_links(&options.links, &adapters, &mut report)?
         .into_iter()
         .enumerate()
         .map(|(id, name)| Link {
@@ -139,7 +196,7 @@ pub async fn run(options: Options) -> Result<()> {
 
     let (incoming_tx, mut incoming) = mpsc::channel(1024);
     for link in &mut links {
-        link.refresh(&adapters, server, &incoming_tx);
+        link.refresh(&adapters, server, &incoming_tx, &mut report);
     }
 
     let mut session: Option<Session> = None;
@@ -147,15 +204,19 @@ pub async fn run(options: Options) -> Result<()> {
     let mut handshake_sent = Instant::now();
     let mut handshake_tries = 0u32;
     let mut timestamp = 0u64;
+    // Declared in this order so that the routes go before the adapter does.
     let mut tunnel = None;
+    let mut _routes = None;
     let (_unused, mut packets) = mpsc::channel::<Vec<u8>>(1);
     let mut reported = Instant::now();
+    let mut waiting_reports = 0u32;
+    let mut was_lost = true;
 
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
-    println!("Connecting to {server} ...");
+    tokio::pin!(stop);
+    report(Event::Log(format!("Connecting to {server} ...")));
+    report(Event::Waiting);
 
     loop {
         let mut out = Output::default();
@@ -170,21 +231,25 @@ pub async fn run(options: Options) -> Result<()> {
                     };
                     handshake = None;
                     let mut new = Session::new(id, keys, now);
-                    for link in &links {
+                    for link in &mut links {
                         new.add_link(link.id);
                         // Counters restart with every new session.
-                    }
-                    for link in &mut links {
                         link.reported = (0, 0);
                     }
                     session = Some(new);
-                    println!("Connected (first answer over {}).", links[link as usize].name);
+                    was_lost = false;
+                    waiting_reports = 0;
+                    report(Event::Log(format!(
+                        "Connected (first answer over {}).",
+                        links[link as usize].name
+                    )));
+                    report(Event::Connected);
                     if tunnel.is_none() {
                         let device = device::create(CLIENT_IP)?;
                         packets = device::packets(device.clone());
                         if options.route_all {
-                            device::route_all(options.dns)?;
-                            println!("All internet traffic now goes through the tunnel.");
+                            _routes = Some(device::route_all(options.dns)?);
+                            report(Event::Log("All internet traffic now goes through the tunnel.".into()));
                         }
                         tunnel = Some(device);
                     }
@@ -204,6 +269,11 @@ pub async fn run(options: Options) -> Result<()> {
                 let lost = session
                     .as_ref()
                     .is_none_or(|s| now.duration_since(s.last_received) > SERVER_SILENT);
+                if lost && !was_lost {
+                    was_lost = true;
+                    report(Event::Log("The server stopped answering, reconnecting ...".into()));
+                    report(Event::Waiting);
+                }
                 if !lost {
                     handshake = None;
                 } else if handshake.is_none() || now.duration_since(handshake_sent) >= Duration::from_secs(1) {
@@ -225,17 +295,25 @@ pub async fn run(options: Options) -> Result<()> {
                 if now.duration_since(reported) >= REPORT_EVERY {
                     let adapters = net::adapters();
                     for link in &mut links {
-                        link.refresh(&adapters, server, &incoming_tx);
+                        link.refresh(&adapters, server, &incoming_tx, &mut report);
                     }
-                    if let Some(session) = &session {
-                        report(&mut links, session, now.duration_since(reported), now);
-                    } else {
-                        println!("Still waiting for the server (check address, key and firewall).");
+                    match &session {
+                        Some(session) if !lost => {
+                            report(stats(&mut links, session, now.duration_since(reported), now));
+                        }
+                        _ => {
+                            waiting_reports += 1;
+                            if waiting_reports % 5 == 1 {
+                                report(Event::Log(
+                                    "Still waiting for the server (check address, key and firewall).".into(),
+                                ));
+                            }
+                        }
                     }
                     reported = now;
                 }
             }
-            _ = &mut ctrl_c => break,
+            _ = &mut stop => break,
         }
 
         for (link, datagram) in out.send {
@@ -246,40 +324,47 @@ pub async fn run(options: Options) -> Result<()> {
         if let Some(device) = &tunnel {
             for packet in out.deliver {
                 if let Err(e) = device.send(&packet).await {
-                    eprintln!("writing to the tunnel adapter failed: {e}");
+                    report(Event::Log(format!(
+                        "writing to the tunnel adapter failed: {e}"
+                    )));
                 }
             }
         }
     }
-    println!("Stopped.");
+    report(Event::Log("Stopped.".into()));
     Ok(())
 }
 
-fn report(links: &mut [Link], session: &Session, over: Duration, now: Instant) {
+fn stats(links: &mut [Link], session: &Session, over: Duration, now: Instant) -> Event {
     let mbps = |bytes: u64| bytes as f64 * 8.0 / over.as_secs_f64() / 1e6;
-    let mut line = Vec::new();
     let (mut total_down, mut total_up) = (0.0, 0.0);
+    let mut list = Vec::new();
     for link in links {
-        let Some(path) = session.path(link.id) else {
-            continue;
+        let mut entry = LinkStats {
+            name: link.name.clone(),
+            state: LinkState::Missing,
+            ping_ms: None,
+            down: 0.0,
+            up: 0.0,
         };
-        let down = mbps(path.received_bytes.saturating_sub(link.reported.0));
-        let up = mbps(path.sent_bytes.saturating_sub(link.reported.1));
-        link.reported = (path.received_bytes, path.sent_bytes);
-        total_down += down;
-        total_up += up;
-        if path.alive(now) {
-            let ping = path.srtt().unwrap_or_default().as_millis();
-            line.push(format!(
-                "{}: {ping} ms, down {down:.1}, up {up:.1}",
-                link.name
-            ));
-        } else {
-            line.push(format!("{}: no connection", link.name));
+        if let (Some(path), true) = (session.path(link.id), link.socket.is_some()) {
+            entry.down = mbps(path.received_bytes.saturating_sub(link.reported.0));
+            entry.up = mbps(path.sent_bytes.saturating_sub(link.reported.1));
+            link.reported = (path.received_bytes, path.sent_bytes);
+            total_down += entry.down;
+            total_up += entry.up;
+            if path.alive(now) {
+                entry.state = LinkState::Active;
+                entry.ping_ms = path.srtt().map(|rtt| rtt.as_millis() as u32);
+            } else {
+                entry.state = LinkState::Silent;
+            }
         }
+        list.push(entry);
     }
-    println!(
-        "{} | total down {total_down:.1}, up {total_up:.1} Mbps",
-        line.join(" | ")
-    );
+    Event::Stats {
+        links: list,
+        down: total_down,
+        up: total_up,
+    }
 }

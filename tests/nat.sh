@@ -36,5 +36,8 @@ ip netns exec $C env NETBOND_KEY=$KEY "$BIN" client --server 10.1.0.1:5151 --rou
 sleep 3
 
 # The web machine has no route to 10.77.0.0/24, so this only works through NAT.
-echo "download from the far machine through the tunnel: $(ip netns exec $C timeout 30 python3 "$HERE/speed.py" down 203.0.113.2 8) Mbps"
+speed=$(ip netns exec $C timeout 30 python3 "$HERE/speed.py" down 203.0.113.2 8)
+echo "download from the far machine through the tunnel: $speed Mbps"
 echo "route used: $(ip netns exec $C ip route get 203.0.113.2 | head -1)"
+awk -v s="$speed" 'BEGIN { exit !(s > 20) }' || { echo "FAILED: too slow or no traffic"; exit 1; }
+echo "ok"

@@ -11,7 +11,8 @@ use crate::session::{Output, Session, MAX_DATAGRAM, MAX_LINKS};
 use crate::{device, net, SERVER_IP};
 
 pub async fn run(listen: SocketAddr, key: Key) -> Result<()> {
-    let socket = net::listening_socket(listen).with_context(|| format!("cannot listen on {listen}"))?;
+    let socket =
+        net::listening_socket(listen).with_context(|| format!("cannot listen on {listen}"))?;
     let tunnel = device::create(SERVER_IP)?;
     let mut packets = device::packets(tunnel.clone());
 

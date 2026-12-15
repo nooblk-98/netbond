@@ -78,9 +78,17 @@ mod tests {
 
         out.clear();
         r.push(3, vec![3], now, &mut out);
-        r.expire(Duration::from_millis(50), now + Duration::from_millis(10), &mut out);
+        r.expire(
+            Duration::from_millis(50),
+            now + Duration::from_millis(10),
+            &mut out,
+        );
         assert!(out.is_empty());
-        r.expire(Duration::from_millis(50), now + Duration::from_millis(60), &mut out);
+        r.expire(
+            Duration::from_millis(50),
+            now + Duration::from_millis(60),
+            &mut out,
+        );
         assert_eq!(out, [vec![3]]);
 
         out.clear();

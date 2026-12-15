@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # Real tunnel on Linux: client, server and a "web" machine in separate network
+  # namespaces. Fails if traffic does not get through or is very slow.
+  tunnel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y nftables
+      - run: cargo build --release --locked
+      - run: sudo bash tests/nat.sh target/release/netbond
+
+  # The server installer on a real systemd machine.
+  server-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: sudo bash server/setup.sh target/release/netbond 5151
+      - name: Service is running and has its tunnel adapter
+        run: |
+          systemctl is-active netbond
+          ip -4 addr show netbond | grep 10.77.0.1
+          ss -ulnH 'sport = :5151' | grep -q .
+          sudo nft list table ip netbond | grep masquerade
+      - name: Uninstall removes it again
+        run: |
+          sudo bash install.sh uninstall
+          ! systemctl is-active --quiet netbond
+          test ! -e /usr/local/bin/netbond

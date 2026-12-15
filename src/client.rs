@@ -110,7 +110,10 @@ fn choose_links(wanted: &[String], adapters: &[Adapter]) -> Result<Vec<String>> 
         bail!("at most {MAX_LINKS} adapters can be bonded");
     }
     if names.len() == 1 {
-        println!("Only one adapter ({}): the tunnel works, but adds no speed.", names[0]);
+        println!(
+            "Only one adapter ({}): the tunnel works, but adds no speed.",
+            names[0]
+        );
     }
     Ok(names)
 }
@@ -126,7 +129,12 @@ pub async fn run(options: Options) -> Result<()> {
     let mut links: Vec<Link> = choose_links(&options.links, &adapters)?
         .into_iter()
         .enumerate()
-        .map(|(id, name)| Link { id: id as u8, name, socket: None, reported: (0, 0) })
+        .map(|(id, name)| Link {
+            id: id as u8,
+            name,
+            socket: None,
+            reported: (0, 0),
+        })
         .collect();
 
     let (incoming_tx, mut incoming) = mpsc::channel(1024);
@@ -252,7 +260,9 @@ fn report(links: &mut [Link], session: &Session, over: Duration, now: Instant) {
     let mut line = Vec::new();
     let (mut total_down, mut total_up) = (0.0, 0.0);
     for link in links {
-        let Some(path) = session.path(link.id) else { continue };
+        let Some(path) = session.path(link.id) else {
+            continue;
+        };
         let down = mbps(path.received_bytes.saturating_sub(link.reported.0));
         let up = mbps(path.sent_bytes.saturating_sub(link.reported.1));
         link.reported = (path.received_bytes, path.sent_bytes);
@@ -260,10 +270,16 @@ fn report(links: &mut [Link], session: &Session, over: Duration, now: Instant) {
         total_up += up;
         if path.alive(now) {
             let ping = path.srtt().unwrap_or_default().as_millis();
-            line.push(format!("{}: {ping} ms, down {down:.1}, up {up:.1}", link.name));
+            line.push(format!(
+                "{}: {ping} ms, down {down:.1}, up {up:.1}",
+                link.name
+            ));
         } else {
             line.push(format!("{}: no connection", link.name));
         }
     }
-    println!("{} | total down {total_down:.1}, up {total_up:.1} Mbps", line.join(" | "));
+    println!(
+        "{} | total down {total_down:.1}, up {total_up:.1} Mbps",
+        line.join(" | ")
+    );
 }

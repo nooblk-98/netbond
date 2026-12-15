@@ -103,7 +103,11 @@ impl Path {
     pub fn on_send(&mut self, packet: Outgoing, now: Instant) -> u64 {
         self.next_seq += 1;
         let bytes = packet.bytes.len();
-        self.flight.push_back(Sent { seq: self.next_seq, at: now, packet });
+        self.flight.push_back(Sent {
+            seq: self.next_seq,
+            at: now,
+            packet,
+        });
         self.inflight += bytes;
         self.sent_bytes += bytes as u64;
         self.next_seq
@@ -157,7 +161,9 @@ impl Path {
         let lost = missing.len() as u64;
         self.loss = 0.9 * self.loss + 0.1 * (lost as f64 / packets as f64);
 
-        let Some(sent_at) = sent_at else { return missing };
+        let Some(sent_at) = sent_at else {
+            return missing;
+        };
         let rtt = now.saturating_duration_since(sent_at);
         let min = self.add_rtt(rtt, now);
         let queued = rtt.saturating_sub(min);
@@ -167,7 +173,10 @@ impl Path {
         if congested || self.loss > 0.1 {
             // One cut per round trip, otherwise a single queue is punished many times.
             let wait = self.srtt.unwrap_or(UNKNOWN_RTT);
-            if self.last_cut.is_none_or(|t| now.saturating_duration_since(t) > wait) {
+            if self
+                .last_cut
+                .is_none_or(|t| now.saturating_duration_since(t) > wait)
+            {
                 self.window *= 0.85;
                 self.starting = false;
                 self.last_cut = Some(now);
@@ -197,7 +206,9 @@ impl Path {
             None => rtt,
         });
         let min = match self.min_rtt {
-            Some((min, at)) if rtt > min && now.saturating_duration_since(at) < MIN_RTT_LIFETIME => {
+            Some((min, at))
+                if rtt > min && now.saturating_duration_since(at) < MIN_RTT_LIFETIME =>
+            {
                 return min
             }
             _ => rtt,
@@ -231,7 +242,11 @@ mod tests {
     use super::*;
 
     fn packet(data_seq: u64) -> Outgoing {
-        Outgoing { data_seq, bytes: vec![0; 1400], retries: 0 }
+        Outgoing {
+            data_seq,
+            bytes: vec![0; 1400],
+            retries: 0,
+        }
     }
 
     fn run(rtt_ms: u64, rounds: u32) -> Path {
@@ -274,7 +289,11 @@ mod tests {
             }
         }
         let (highest, seen) = receiver.take_ack().unwrap();
-        let lost: Vec<u64> = sender.on_ack(highest, seen, now).iter().map(|p| p.data_seq).collect();
+        let lost: Vec<u64> = sender
+            .on_ack(highest, seen, now)
+            .iter()
+            .map(|p| p.data_seq)
+            .collect();
         assert_eq!(lost, [1]);
         assert_eq!(sender.inflight, 0);
     }

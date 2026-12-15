@@ -6,7 +6,10 @@ use clap::{Args, Parser, Subcommand};
 use netbond::{client, crypto, net, server};
 
 #[derive(Parser)]
-#[command(version, about = "Bond several internet connections into one through your own server")]
+#[command(
+    version,
+    about = "Bond several internet connections into one through your own server"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -72,14 +75,33 @@ async fn main() -> Result<()> {
         Command::Links => {
             for a in net::adapters() {
                 let state = if a.up { "up" } else { "down" };
-                let gateway = a.gateway.map_or("no internet gateway".into(), |g| format!("gateway {g}"));
-                println!("{:<40} {state:<5} {:<16} {gateway}", a.name, a.ip.to_string());
+                let gateway = a
+                    .gateway
+                    .map_or("no internet gateway".into(), |g| format!("gateway {g}"));
+                println!(
+                    "{:<40} {state:<5} {:<16} {gateway}",
+                    a.name,
+                    a.ip.to_string()
+                );
             }
         }
         Command::Server { listen, key } => server::run(listen, key.load()?).await?,
-        Command::Client { server, links, route_all, dns, key } => {
+        Command::Client {
+            server,
+            links,
+            route_all,
+            dns,
+            key,
+        } => {
             let key = key.load()?;
-            client::run(client::Options { server, key, links, route_all, dns }).await?
+            client::run(client::Options {
+                server,
+                key,
+                links,
+                route_all,
+                dns,
+            })
+            .await?
         }
     }
     Ok(())

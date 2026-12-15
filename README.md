@@ -20,26 +20,39 @@ real Windows adapter, see "Not tested yet".
 
 ## 1. Set up the server (Linux VPS, once)
 
-Any x86-64 Linux with `/dev/net/tun` (most VPS plans; some OpenVZ ones lack it).
+Any x86-64 Linux with systemd and `/dev/net/tun` (most VPS plans; some OpenVZ
+ones lack it). Log in to the VPS and run one of these:
 
 ```
-scp dist/netbond-linux-x86_64 server/setup.sh server/netbond.nft you@YOUR_VPS:~
-ssh you@YOUR_VPS
-sudo ./setup.sh ./netbond-linux-x86_64
+curl -fsSL https://raw.githubusercontent.com/nooblk-98/netbond/main/install.sh | sudo bash
+wget -qO- https://raw.githubusercontent.com/nooblk-98/netbond/main/install.sh | sudo bash
 ```
 
-The script installs it as a service, turns on forwarding and sharing, and prints
-the secret key. **Open UDP port 5151** in your VPS provider's firewall.
-Put the key into a file `netbond.key` on your PC. Keep it private: anyone with
-it can use your server.
+It downloads the latest release, checks it, installs it as a service, turns on
+forwarding and internet sharing, and prints the secret key. Change the port with
+`sudo NETBOND_PORT=443 bash` instead of `sudo bash`. Remove it again with
+`... | sudo bash -s -- uninstall`.
+
+**Open UDP port 5151** in your VPS provider's firewall. Put the key into a file
+`netbond.key` on your PC. Keep it private: anyone with it can use your server.
+
+While this repository is private, those addresses do not work without a token
+(GitHub answers "404"). Either make the repository public once you are happy with
+it, or create a token that can read this repository's contents and use it, with
+curl and python3 installed:
+
+```
+curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://raw.githubusercontent.com/nooblk-98/netbond/main/install.sh | sudo GH_TOKEN=$GH_TOKEN bash
+```
 
 ## 2. Windows client
 
-1. Download `wintun.dll` (the 64-bit one, `bin\amd64`) from <https://www.wintun.net>
+1. Download `netbond-windows-x86_64.zip` from the Releases page and unzip it.
+2. Download `wintun.dll` (the 64-bit one, `bin\amd64`) from <https://www.wintun.net>
    and put it in the same folder as `netbond.exe`. It is the virtual network
    adapter driver, made by the WireGuard authors.
-2. Connect all the connections you want to bond. For a phone, use USB tethering.
-3. Open PowerShell **as Administrator** in that folder:
+3. Connect all the connections you want to bond. For a phone, use USB tethering.
+4. Open PowerShell **as Administrator** in that folder:
 
 ```
 .\netbond.exe links
@@ -116,6 +129,15 @@ cargo test                                      # unit tests
 - One client per server, command line only, no auto-start.
 - The server must be reachable on one UDP port.
 - All traffic counts against the VPS bandwidth plan and the phone's data plan.
+
+## Releases
+
+Pushing a tag such as `v0.1.0` builds the Windows `.zip` and the Linux server
+`.tar.gz` on GitHub and publishes them with a `SHA256SUMS` file
+(`.github/workflows/release.yml`). The tag must match the version in
+`Cargo.toml`. Running that workflow by hand only builds, it publishes nothing.
+CI (`.github/workflows/ci.yml`) checks formatting, lints, unit tests, a real
+tunnel on Linux and the server installer on every push.
 
 ## Build it yourself
 

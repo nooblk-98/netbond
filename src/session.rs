@@ -86,14 +86,22 @@ impl Session {
 
     /// Sends one IP packet. It is dropped if no link has room.
     pub fn send_packet(&mut self, packet: &[u8], now: Instant, out: &mut Output) {
-        let Some(link) = self.best_link(now) else { return };
-        let packet = Outgoing { data_seq: self.next_data_seq, bytes: packet.to_vec(), retries: 0 };
+        let Some(link) = self.best_link(now) else {
+            return;
+        };
+        let packet = Outgoing {
+            data_seq: self.next_data_seq,
+            bytes: packet.to_vec(),
+            retries: 0,
+        };
         self.next_data_seq += 1;
         self.send_on(link, packet, now, out);
     }
 
     fn send_on(&mut self, link: u8, packet: Outgoing, now: Instant, out: &mut Output) {
-        let Some(path) = self.paths[link as usize].as_mut() else { return };
+        let Some(path) = self.paths[link as usize].as_mut() else {
+            return;
+        };
         let data_seq = packet.data_seq;
         let mut body = Vec::with_capacity(16 + packet.bytes.len());
         body.extend_from_slice(&[0; 8]);
@@ -127,7 +135,10 @@ impl Session {
         datagram[0] = DATA;
         datagram[1..5].copy_from_slice(&self.id.to_be_bytes());
         datagram[5..13].copy_from_slice(&self.counter.to_be_bytes());
-        match self.keys.write_message(self.counter, &frame, &mut datagram[HEADER..]) {
+        match self
+            .keys
+            .write_message(self.counter, &frame, &mut datagram[HEADER..])
+        {
             Ok(len) => {
                 datagram.truncate(HEADER + len);
                 out.send.push((link, datagram));
@@ -139,7 +150,8 @@ impl Session {
     /// Handles a datagram from the network. Returns the link it belongs to if it
     /// is genuine and new, so the caller can remember where that link comes from.
     pub fn receive(&mut self, datagram: &[u8], now: Instant, out: &mut Output) -> Option<u8> {
-        if datagram.len() < HEADER + 16 + 2 || datagram.len() > MAX_DATAGRAM || datagram[0] != DATA {
+        if datagram.len() < HEADER + 16 + 2 || datagram.len() > MAX_DATAGRAM || datagram[0] != DATA
+        {
             return None;
         }
         if u32::from_be_bytes(datagram[1..5].try_into().ok()?) != self.id {
@@ -147,7 +159,10 @@ impl Session {
         }
         let counter = u64::from_be_bytes(datagram[5..13].try_into().ok()?);
         let mut frame = vec![0u8; datagram.len() - HEADER];
-        let len = self.keys.read_message(counter, &datagram[HEADER..], &mut frame).ok()?;
+        let len = self
+            .keys
+            .read_message(counter, &datagram[HEADER..], &mut frame)
+            .ok()?;
         frame.truncate(len);
         if frame.len() < 2 || !self.replay.accept(counter) {
             return None;
@@ -189,7 +204,9 @@ impl Session {
     }
 
     fn ack(&mut self, link: u8, out: &mut Output) {
-        let Some(path) = self.paths[link as usize].as_mut() else { return };
+        let Some(path) = self.paths[link as usize].as_mut() else {
+            return;
+        };
         if let Some((highest, seen)) = path.take_ack() {
             let mut body = [0u8; 16];
             body[..8].copy_from_slice(&highest.to_be_bytes());
@@ -202,9 +219,14 @@ impl Session {
     pub fn tick(&mut self, now: Instant, out: &mut Output) {
         for link in 0..MAX_LINKS as u8 {
             self.ack(link, out);
-            let Some(path) = self.paths[link as usize].as_mut() else { continue };
+            let Some(path) = self.paths[link as usize].as_mut() else {
+                continue;
+            };
             path.expire(now);
-            if path.last_ping.is_none_or(|t| now.saturating_duration_since(t) >= PING_INTERVAL) {
+            if path
+                .last_ping
+                .is_none_or(|t| now.saturating_duration_since(t) >= PING_INTERVAL)
+            {
                 path.last_ping = Some(now);
                 let stamp = now.saturating_duration_since(self.epoch).as_micros() as u64;
                 self.seal(PING, link, &stamp.to_be_bytes(), out);
@@ -224,7 +246,10 @@ impl Session {
             .filter(|p| p.alive(now))
             .filter_map(Path::srtt);
         let (min, max) = rtts.fold((None, Duration::ZERO), |(min, max), rtt| {
-            (Some(min.map_or(rtt, |m: Duration| m.min(rtt))), max.max(rtt))
+            (
+                Some(min.map_or(rtt, |m: Duration| m.min(rtt))),
+                max.max(rtt),
+            )
         });
         (max + min.unwrap_or_default() / 2 + Duration::from_millis(30))
             .clamp(Duration::from_millis(50), Duration::from_millis(500))
@@ -243,7 +268,10 @@ mod tests {
     fn pair(now: Instant) -> (Session, Session) {
         let key = [7u8; 32];
         let mut init = Initiator::new(&key, 1).unwrap();
-        let (reply, server) = Responder::read(&key, &init.datagram).unwrap().reply(9).unwrap();
+        let (reply, server) = Responder::read(&key, &init.datagram)
+            .unwrap()
+            .reply(9)
+            .unwrap();
         let (id, client) = init.finish(&reply).unwrap();
         (Session::new(id, client, now), Session::new(9, server, now))
     }
@@ -280,7 +308,11 @@ mod tests {
         let mut out = Output::default();
         let mut sent = 0u32;
         while client.can_send(now) {
-            client.send_packet(&[sent.to_be_bytes().as_slice(), &[0; 1200]].concat(), now, &mut out);
+            client.send_packet(
+                &[sent.to_be_bytes().as_slice(), &[0; 1200]].concat(),
+                now,
+                &mut out,
+            );
             sent += 1;
         }
         let links: std::collections::BTreeSet<u8> = out.send.iter().map(|(l, _)| *l).collect();

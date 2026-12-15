@@ -66,13 +66,20 @@ pub fn route_all(dns: Ipv4Addr) -> Result<()> {
     let gateway = crate::SERVER_IP.to_string();
     for half in ["0.0.0.0/1", "128.0.0.0/1"] {
         if cfg!(windows) {
-            run("netsh", &[
-                "interface", "ipv4", "add", "route",
-                &format!("prefix={half}"),
-                &format!("interface={NAME}"),
-                &format!("nexthop={gateway}"),
-                "metric=1", "store=active",
-            ])?;
+            run(
+                "netsh",
+                &[
+                    "interface",
+                    "ipv4",
+                    "add",
+                    "route",
+                    &format!("prefix={half}"),
+                    &format!("interface={NAME}"),
+                    &format!("nexthop={gateway}"),
+                    "metric=1",
+                    "store=active",
+                ],
+            )?;
         } else if cfg!(target_os = "linux") {
             run("ip", &["route", "replace", half, "dev", NAME])?;
         } else {
@@ -81,8 +88,30 @@ pub fn route_all(dns: Ipv4Addr) -> Result<()> {
     }
     if cfg!(windows) {
         let name = format!("name={NAME}");
-        run("netsh", &["interface", "ipv4", "set", "dnsservers", &name, "static", &dns.to_string(), "validate=no"])?;
-        run("netsh", &["interface", "ipv4", "set", "interface", &format!("interface={NAME}"), "metric=1"])?;
+        run(
+            "netsh",
+            &[
+                "interface",
+                "ipv4",
+                "set",
+                "dnsservers",
+                &name,
+                "static",
+                &dns.to_string(),
+                "validate=no",
+            ],
+        )?;
+        run(
+            "netsh",
+            &[
+                "interface",
+                "ipv4",
+                "set",
+                "interface",
+                &format!("interface={NAME}"),
+                "metric=1",
+            ],
+        )?;
     }
     Ok(())
 }

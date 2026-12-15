@@ -39,12 +39,17 @@ pub struct Initiator {
 impl Initiator {
     /// `timestamp` must grow with every attempt; the server rejects older ones.
     pub fn new(key: &Key, timestamp: u64) -> Result<Self> {
-        let mut state = Builder::new(PARAMS.parse()?).psk(0, key)?.build_initiator()?;
+        let mut state = Builder::new(PARAMS.parse()?)
+            .psk(0, key)?
+            .build_initiator()?;
         let mut buf = [0u8; 256];
         let len = state.write_message(&timestamp.to_be_bytes(), &mut buf)?;
         let mut datagram = vec![INIT];
         datagram.extend_from_slice(&buf[..len]);
-        Ok(Self { state: Some(state), datagram })
+        Ok(Self {
+            state: Some(state),
+            datagram,
+        })
     }
 
     /// Returns the session id and keys if `datagram` answers this attempt.
@@ -52,7 +57,10 @@ impl Initiator {
         ensure!(datagram.first() == Some(&RESP), "not a handshake reply");
         let mut buf = [0u8; 256];
         // A failed read leaves the state untouched, so stray packets are harmless.
-        let state = self.state.as_mut().ok_or_else(|| anyhow!("handshake already used"))?;
+        let state = self
+            .state
+            .as_mut()
+            .ok_or_else(|| anyhow!("handshake already used"))?;
         let len = state.read_message(&datagram[1..], &mut buf)?;
         ensure!(len == 4, "bad handshake reply");
         let id = u32::from_be_bytes(buf[..4].try_into()?);
@@ -72,7 +80,9 @@ impl Responder {
         if datagram.first() != Some(&INIT) || datagram.len() > 256 {
             bail!("not a handshake request");
         }
-        let mut state = Builder::new(PARAMS.parse()?).psk(0, key)?.build_responder()?;
+        let mut state = Builder::new(PARAMS.parse()?)
+            .psk(0, key)?
+            .build_responder()?;
         let mut buf = [0u8; 256];
         let len = state.read_message(&datagram[1..], &mut buf)?;
         ensure!(len == 8, "bad handshake request");
@@ -82,7 +92,9 @@ impl Responder {
 
     pub fn reply(mut self, session_id: u32) -> Result<(Vec<u8>, StatelessTransportState)> {
         let mut buf = [0u8; 256];
-        let len = self.state.write_message(&session_id.to_be_bytes(), &mut buf)?;
+        let len = self
+            .state
+            .write_message(&session_id.to_be_bytes(), &mut buf)?;
         let mut datagram = vec![RESP];
         datagram.extend_from_slice(&buf[..len]);
         Ok((datagram, self.state.into_stateless_transport_mode()?))
@@ -100,7 +112,10 @@ pub struct ReplayWindow {
 
 impl Default for ReplayWindow {
     fn default() -> Self {
-        Self { highest: 0, bits: vec![0; WINDOW_WORDS] }
+        Self {
+            highest: 0,
+            bits: vec![0; WINDOW_WORDS],
+        }
     }
 }
 
@@ -156,7 +171,9 @@ mod tests {
         let mut sealed = [0u8; 64];
         let mut open = [0u8; 64];
         let n = client_keys.write_message(5, b"hello", &mut sealed).unwrap();
-        let m = server_keys.read_message(5, &sealed[..n], &mut open).unwrap();
+        let m = server_keys
+            .read_message(5, &sealed[..n], &mut open)
+            .unwrap();
         assert_eq!(&open[..m], b"hello");
     }
 

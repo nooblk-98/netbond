@@ -1,0 +1,126 @@
+# netbond
+
+Joins several internet connections (WiFi, cable, phone tethering ...) into one
+fast connection. It needs a small server of your own (a VPS) that puts the pieces
+back together.
+
+```
+                 ┌── WiFi ───────┐
+ Your PC ── split┤               ├── your VPS (joins them) ── Internet
+                 └── Phone 4G ───┘
+```
+
+**What speed to expect:** at most the *sum* of your connections, a little less in
+practice. 10 Mbps + 15 Mbps upload gives up to about 25 Mbps. WiFi and cable that
+go into the same router are one internet line and add nothing. The VPS needs more
+bandwidth than the total you want.
+
+Tested so far: see "Test results" below. Not yet tested on a real VPS or with the
+real Windows adapter, see "Not tested yet".
+
+## 1. Set up the server (Linux VPS, once)
+
+Any x86-64 Linux with `/dev/net/tun` (most VPS plans; some OpenVZ ones lack it).
+
+```
+scp dist/netbond-linux-x86_64 server/setup.sh server/netbond.nft you@YOUR_VPS:~
+ssh you@YOUR_VPS
+sudo ./setup.sh ./netbond-linux-x86_64
+```
+
+The script installs it as a service, turns on forwarding and sharing, and prints
+the secret key. **Open UDP port 5151** in your VPS provider's firewall.
+Put the key into a file `netbond.key` on your PC. Keep it private: anyone with
+it can use your server.
+
+## 2. Windows client
+
+1. Download `wintun.dll` (the 64-bit one, `bin\amd64`) from <https://www.wintun.net>
+   and put it in the same folder as `netbond.exe`. It is the virtual network
+   adapter driver, made by the WireGuard authors.
+2. Connect all the connections you want to bond. For a phone, use USB tethering.
+3. Open PowerShell **as Administrator** in that folder:
+
+```
+.\netbond.exe links
+.\netbond.exe client --server YOUR_VPS_IP:5151 --key-file netbond.key --route-all
+```
+
+`links` shows your adapters. By default every adapter that has internet is used;
+pick them yourself with `--link "Wi-Fi" --link "Ethernet 2"`. Every 2 seconds you
+see each link's ping and speed. Press Ctrl+C to stop; everything goes back to
+normal at once.
+
+Without `--route-all` only the tunnel address (10.77.0.1) is reachable, which is
+useful for testing. If the server goes down while `--route-all` is on, you lose
+internet until you press Ctrl+C or it comes back (it reconnects by itself).
+
+Turn off other VPNs (WireGuard, Tailscale, Outline ...) while testing; they fight
+over the routes.
+
+## What it does
+
+- Every packet is encrypted and checked (Noise protocol, ChaCha20-Poly1305, with your
+  shared key) and sent over whichever link will deliver it soonest.
+- Each link has its own speed limit that adapts to its capacity and delay, so
+  fast links carry more.
+- The server puts packets back in order, so one big download can use all links.
+- Lost packets are sent again inside the tunnel, so loss on a link does not slow
+  your downloads down.
+- If a link fails, traffic continues on the others within a couple of seconds.
+  It rejoins when the adapter comes back.
+
+## Test results
+
+All on one Linux machine, with two simulated links (10 Mbps / 20 ms ping and
+15 Mbps / 60 ms ping), real TCP through the tunnel. See `tests/netns.sh`.
+
+Upload / download in Mbps through the tunnel (one TCP connection):
+
+| Test | Link A alone | Link B alone | Both bonded |
+|---|---|---|---|
+| Clean links | 8.9 / 8.8 | 13.3 / 13.3 | **22.2 / 22.2** |
+| 1% packet loss | 8.9 / 8.9 | 13.0 / 13.3 | **22.3 / 22.4** |
+| 3% packet loss | 8.9 / 8.9 | 12.0 / 7.5 | **21.8 / 19.2** |
+| Link B with 200 ms ping | 8.9 / 8.8 | 5.2-5.9 / 5.5-6.9 | **15.6-16.3 / 13.4-14.3** |
+
+The links are limited to 10 and 15 Mbps, so about 9 and 13.3 is what one link
+carries after packet overhead; the sum is 22.2. Unplugging link B during a
+download dropped the speed to link A's within a second, with no stall, and it
+came back to full speed about 4 seconds after the link returned. Through the
+server's internet sharing the tunnel carried 540 Mbps on unthrottled links, so
+the program itself is not a limit at home speeds.
+
+The 200 ms case is the weak spot: that link's queue in the test is small, and
+bonded speed is only about the sum of the two links alone.
+
+Run them yourself with:
+
+```
+sudo tests/netns.sh target/release/netbond      # bonding, loss, unplugging a link
+sudo tests/nat.sh target/release/netbond        # internet access through the server
+cargo test                                      # unit tests
+```
+
+## Not tested yet
+
+- A real VPS over the real internet, and real WiFi or mobile links.
+- The Windows adapter and `--route-all` (needs Administrator and `wintun.dll`).
+  Adapter detection, pinning traffic to an adapter and the handshake were
+  checked on Windows against a Linux server.
+- macOS and mobile: the code is portable but has not been built there.
+
+## Limits (version 0.1)
+
+- IPv4 only. IPv6 traffic bypasses the tunnel.
+- One client per server, command line only, no auto-start.
+- The server must be reachable on one UDP port.
+- All traffic counts against the VPS bandwidth plan and the phone's data plan.
+
+## Build it yourself
+
+```
+cargo build --release                                        # your own system
+cargo build --release --target x86_64-pc-windows-gnu          # Windows, from Linux
+cargo build --release --target x86_64-unknown-linux-musl      # static Linux server
+```

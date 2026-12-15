@@ -1,0 +1,7 @@
+# Lets the client reach the internet through this server.
+table ip netbond {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 10.77.0.0/24 oifname != "netbond" masquerade
+    }
+}
